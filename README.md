@@ -1,0 +1,33 @@
+# NBA 2K Korea League · Fantasy Draft
+
+정적 사이트(GitHub Pages) + Firebase Spark(무료: 익명 로그인 + Firestore). 서버 코드·Cloud Functions·결제 없음.
+
+## 파일
+- `index.html`, `style.css`, `app.js`: 사이트 본체
+- `firebase-config.js`: Firebase 웹 앱 설정 (배포 때 실제 값으로 교체)
+- `firestore.rules`: 권한 규칙. 리그원은 자기 차례에만 지명할 수 있고, 다음 순번이 뽑기 전까지 자기 픽을 바꿀 수 있음. 나머지는 관리자만 가능
+- `firebase.json`: 규칙 배포 설정
+
+## 배포 순서 (Claude Code가 진행, Shai는 로그인·허용만)
+1. Firebase 프로젝트 만들기(Spark). Firestore 위치 `asia-northeast3`, Authentication에서 **익명 로그인 켜기**
+2. 웹 앱을 등록하고 설정값을 `firebase-config.js`에 넣기
+3. `firebase deploy --only firestore:rules`
+4. GitHub 공개 저장소 `nba2k-draft`에 이 폴더를 올리고 Pages 켜기(main / root)
+5. Firebase Authentication의 승인된 도메인에 `아이디.github.io` 추가
+6. `https://아이디.github.io/nba2k-draft/?setup` 접속 → 관리자 이름 입력 → 나오는 **관리자 링크를 저장**(최초 1회만 가능)
+
+## 운영
+- 관리 탭 → LEAGUE MEMBERS에서 리그원을 추가하고 개인 링크를 카톡으로 보냄(가입 필요 없음)
+- 링크 없이 들어온 사람은 관전 모드(보드·명단·팀 보기만)
+- 시즌 설정: 참가자, 추첨공 개수, 팀별 선발 인원(라운드 수) → 순번 추첨(공 개수 가중, 뽑힌 사람 공 제외) → 드래프트 시작(스네이크)
+- 픽 수정(관리자): DRAFT BOARD에서 픽을 누르고 다른 선수 선택 → 원래 선수는 남은 선수로 돌아감
+- 종료: 그 시점 오버롤을 시즌 기록에 고정. 다음 시즌은 최신 오버롤로 시작하고 지난 시즌은 당시 오버롤로 보임
+
+## 2K 오버롤 넣기
+2kratings는 Cloudflare 봇 차단이 걸려 있어 자동 수집은 넣지 않았다.
+- 관리 탭 → 2K RATINGS: 팀을 고르고 2kratings 팀 페이지의 표를 복사해 붙여 넣기(한 줄에 `이름 포지션 오버롤`). 미리보기로 확인 후 저장
+- 또는 JSON 가져오기: `[{"name":"…","pos":"PG/SG","ovr":97,"team":"OKC","twoWay":false}]` (team은 약자 또는 영문 팀명, FA는 "FA")
+- 드래프트 중 고친 오버롤은 모든 화면에 바로 반영됨
+
+## 무료 한도 (Spark)
+Firestore 읽기 5만/일, 쓰기 2만/일. 명단 전체가 문서 1개라 접속 1번에 읽기 수십 건 수준.

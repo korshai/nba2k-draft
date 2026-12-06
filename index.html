@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>NBA 2K Korea League · Fantasy Draft</title>
+  <meta name="description" content="NBA 2K Korea League 판타지드래프트">
+  <meta property="og:title" content="NBA 2K Korea League · Fantasy Draft">
+  <meta property="og:description" content="순번 추첨 · 스네이크 드래프트 · 팀별 로스터">
+  <meta name="theme-color" content="#070b14">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Oswald:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <div class="crest"><span>2K</span></div>
+      <div>
+        <div class="eyebrow">NBA 2K KOREA LEAGUE</div>
+        <div class="brand-title">FANTASY DRAFT</div>
+      </div>
+    </div>
+    <div class="top-right">
+      <select id="seasonSel" aria-label="시즌 선택"></select>
+      <span id="whoami" class="who"></span>
+    </div>
+  </header>
+
+  <section id="hero" class="hero"></section>
+  <nav id="tabs" class="tabs"></nav>
+  <main id="view" class="view"><div class="loading">불러오는 중…</div></main>
+
+  <footer class="foot">NBA 2K Korea League · 오버롤 출처 2kratings · 비공식 리그 사이트</footer>
+
+  <div id="modal" class="modal hidden"></div>
+  <div id="toast" class="toast"></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

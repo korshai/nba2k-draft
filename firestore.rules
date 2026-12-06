@@ -1,0 +1,131 @@
+rules_version = '2';
+// NBA 2K Korea League 판타지드래프트 — Firestore 보안 규칙 (Spark 무료, 서버 코드 없음)
+// 권한 구조: 익명 로그인 uid → sessions/{uid}.token → keys/{token} {memberId, admin}
+service cloud.firestore {
+  match /databases/{db}/documents {
+
+    function p(path) { return /databases/$(db)/documents/$(path); }
+    function signedIn() { return request.auth != null; }
+    function hasSess() { return signedIn() && exists(p('sessions/' + request.auth.uid)); }
+    function tok() { return get(p('sessions/' + request.auth.uid)).data.token; }
+    function isMember() { return hasSess() && exists(p('keys/' + tok())); }
+    function keyData() { return get(p('keys/' + tok())).data; }
+    function isAdmin() { return isMember() && keyData().admin == true; }
+    function myId() { return keyData().memberId; }
+    function bootstrapping() {
+      return signedIn() && !exists(p('meta/setup')) && existsAfter(p('meta/setup'));
+    }
+
+    // 최초 1회 관리자 만들기 (meta/setup 이 생기면 다시는 못 함)
+    match /meta/setup {
+      allow read: if true;
+      allow create: if signedIn() && !exists(p('meta/setup'))
+        && existsAfter(p('keys/' + request.resource.data.token));
+    }
+    // 앱 설정 (현재 시즌 등)
+    match /meta/app {
+      allow read: if true;
+      allow write: if isAdmin() || bootstrapping();
+    }
+
+    // 개인 링크 토큰 — 본인 것만 읽기, 관리자만 목록·수정
+    match /keys/{t} {
+      allow get: if hasSess() && tok() == t;
+      allow list: if isAdmin();
+      allow create: if isAdmin() || (bootstrapping() && request.resource.data.admin == true);
+      allow update, delete: if isAdmin();
+    }
+
+    // 익명 로그인 ↔ 토큰 연결
+    match /sessions/{uid} {
+      allow read, delete: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['token'])
+        && request.resource.data.token is string
+        && existsAfter(p('keys/' + request.resource.data.token));
+    }
+
+    // 리그원 공개 정보 (이름)
+    match /people/{id} {
+      allow read: if true;
+      allow write: if isAdmin() || bootstrapping();
+    }
+
+    // 최신 2K 명단 (드래프트 중 실시간 반영용)
+    match /roster/current {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /seasons/{sid} {
+      function season() { return get(p('seasons/' + sid)).data; }
+      function seasonAfter() { return getAfter(p('seasons/' + sid)).data; }
+      function inRoster(pid) { return pid in get(p('roster/current')).data.p; }
+
+      allow read: if true;
+      allow create, delete: if isAdmin();
+      // 일반 리그원: 자기 차례에 nextPick 을 1 올리는 것만 (픽 문서와 한 묶음으로)
+      allow update: if isAdmin() || (
+        isMember()
+        && resource.data.status == 'drafting'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nextPick', 'updatedAt'])
+        && request.resource.data.nextPick == resource.data.nextPick + 1
+        && resource.data.slots[resource.data.nextPick] == myId()
+        && existsAfter(p('seasons/' + sid + '/picks/' + string(resource.data.nextPick)))
+      );
+
+      // 종료 시점 명단 고정본
+      match /snap/{doc} {
+        allow read: if true;
+        allow write: if isAdmin();
+      }
+
+      match /picks/{no} {
+        allow read: if true;
+        allow delete: if isAdmin();
+        allow create: if isAdmin() || (
+          isMember()
+          && season().status == 'drafting'
+          && int(no) == season().nextPick
+          && season().slots[season().nextPick] == myId()
+          && seasonAfter().nextPick == season().nextPick + 1
+          && request.resource.data.keys().hasOnly(['no', 'memberId', 'playerId', 'name', 'pos', 'team', 'ovr', 'at'])
+          && request.resource.data.no == int(no)
+          && request.resource.data.memberId == myId()
+          && inRoster(request.resource.data.playerId)
+          && !exists(p('seasons/' + sid + '/taken/' + request.resource.data.playerId))
+          && existsAfter(p('seasons/' + sid + '/taken/' + request.resource.data.playerId))
+        );
+        // 자기 픽 수정: 다음 순번이 아직 안 뽑았을 때만
+        allow update: if isAdmin() || (
+          isMember()
+          && season().status == 'drafting'
+          && resource.data.memberId == myId()
+          && season().nextPick == resource.data.no + 1
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['playerId', 'name', 'pos', 'team', 'ovr', 'at'])
+          && inRoster(request.resource.data.playerId)
+          && !exists(p('seasons/' + sid + '/taken/' + request.resource.data.playerId))
+          && existsAfter(p('seasons/' + sid + '/taken/' + request.resource.data.playerId))
+          && !existsAfter(p('seasons/' + sid + '/taken/' + resource.data.playerId))
+        );
+      }
+
+      // 뽑힌 선수 표시 (중복 지명 방지)
+      match /taken/{pid} {
+        function pickAfter(n) { return getAfter(p('seasons/' + sid + '/picks/' + string(n))).data; }
+        allow read: if true;
+        allow create: if isAdmin() || (
+          isMember()
+          && request.resource.data.keys().hasOnly(['no'])
+          && pickAfter(request.resource.data.no).playerId == pid
+          && pickAfter(request.resource.data.no).memberId == myId()
+        );
+        allow delete: if isAdmin() || (
+          isMember()
+          && pickAfter(resource.data.no).memberId == myId()
+          && pickAfter(resource.data.no).playerId != pid
+        );
+      }
+    }
+  }
+}
