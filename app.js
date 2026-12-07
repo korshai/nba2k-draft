@@ -117,6 +117,24 @@ function teamPicks(id) {
   return Object.values(S.picks).filter((p) => p.memberId === id).sort((a, b) => a.no - b.no);
 }
 
+/* NBA 소속팀: 1라운드 지명 때 함께 고른다(팀당 1명) */
+const NBA30 = TEAMS.filter(([a]) => a !== 'FA');
+const isR1 = (n) => n < order().length;
+function nbaTakenMap() {
+  const m = {};
+  for (const p of Object.values(S.picks)) if (p.nbaTeam) m[p.nbaTeam] = p;
+  return m;
+}
+const nbaOf = (memberId) => Object.values(S.picks).find((p) => p.memberId === memberId && p.nbaTeam)?.nbaTeam || null;
+const nbaTag = (memberId) => { const t = nbaOf(memberId); return t ? ` <b class="nba">${esc(t)}</b>` : ''; };
+function nbaSelect(cur) {
+  const tk = nbaTakenMap();
+  return `<label class="block nbapick">NBA 소속팀(1라운드에서 함께 선택)<select id="nbaSel"><option value="">팀 선택</option>${NBA30.map(([a, n]) => {
+    const by = tk[a] && a !== cur ? tk[a] : null;
+    return `<option value="${a}" ${a === cur ? 'selected' : ''} ${by ? 'disabled' : ''}>${esc(n)}${by ? ` · ${esc(nameOf(by.memberId))}` : ''}</option>`;
+  }).join('')}</select></label>`;
+}
+
 /* ───────── 추첨 (공 개수 가중, 뽑힌 사람 공 제외) ───────── */
 function drawLottery(teams, balls) {
   let rem = [...teams];
@@ -177,7 +195,7 @@ function renderHero() {
     const up = slots().slice(n + 1, n + 4).map((id, i) => `<span>${n + 2 + i}. ${esc(nameOf(id))}</span>`).join('');
     main = `<div class="eyebrow">ROUND ${pi.round} · PICK ${pi.inRound} · OVERALL ${pi.overall}</div>
       <div class="otc">ON THE CLOCK</div>
-      <div class="clock-name">${esc(nameOf(slots()[n]))}</div>
+      <div class="clock-name">${esc(nameOf(slots()[n]))}${nbaTag(slots()[n])}</div>
       ${up ? `<div class="upnext"><b>UP NEXT</b>${up}</div>` : ''}
       ${myTurn() ? '<button class="btn gold big" data-go="players">지명하러 가기</button>' : isAdmin() ? '<button class="btn ghost" data-go="players">대리 지명</button>' : ''}`;
   } else if (s.status === 'drafting') {
@@ -192,9 +210,10 @@ function renderHero() {
   if (lp && s.status === 'drafting') {
     const pl = playerOf(lp);
     last = `<div class="lastpick"><span class="lp-label">THE PICK IS IN · #${lp.no + 1}</span>
-      <span class="lp-team">${esc(nameOf(lp.memberId))}</span><span class="lp-sel">selects</span>
+      <span class="lp-team">${esc(nameOf(lp.memberId))}${nbaTag(lp.memberId)}</span><span class="lp-sel">selects</span>
       <span class="lp-player">${esc(pl.n)}</span><span class="pos">${esc(pl.pos)}</span><span class="ovr ${ovrClass(pl.o)}">${pl.o ?? '-'}</span>
-      ${canEditPick(lp) ? `<button class="btn small ghost" data-edit="${lp.no}">픽 변경</button>` : ''}</div>`;
+      ${canEditPick(lp) ? `<button class="btn small ghost" data-edit="${lp.no}">픽 변경</button>` : ''}
+      ${canEditPick(lp) && isR1(lp.no) ? `<button class="btn small ghost" data-changeteam="${lp.no}">팀 변경</button>` : ''}</div>`;
   }
   h.innerHTML = `<div class="stage">${main}</div>${last}
     ${total ? `<div class="progress"><div style="width:${pct}%"></div><span>${made} / ${total} PICKS</span></div>` : ''}`;
@@ -237,7 +256,7 @@ function viewBoard() {
       html += `<div class="${cls.join(' ')}" ${editable ? `data-edit="${n}" role="button"` : ''}>
         <div class="pk-no">${n + 1}</div>
         <div class="pk-body">
-          <div class="pk-team">${esc(nameOf(slots()[n]))}</div>
+          <div class="pk-team">${esc(nameOf(slots()[n]))}${nbaTag(slots()[n])}</div>
           ${pl ? `<div class="pk-player">${esc(pl.n)}${pl.tw ? ' <i class="tw">2W</i>' : ''}</div><div class="pk-meta"><span class="pos">${esc(pl.pos)}</span> ${esc(pl.t || '')}</div>`
             : n === clock ? '<div class="pk-otc">ON THE CLOCK</div>' : '<div class="pk-empty">—</div>'}
         </div>
@@ -267,10 +286,12 @@ function renderPlayerList() {
   const eb = $('#editBanner');
   if (S.editPick != null && S.picks[S.editPick]) {
     const pk = S.picks[S.editPick];
-    eb.innerHTML = `<div class="banner">#${pk.no + 1} ${esc(nameOf(pk.memberId))}의 픽(${esc(playerOf(pk).n)})을 바꿀 선수를 고르세요 <button class="btn small ghost" data-cancel-edit>취소</button></div>`;
+    eb.innerHTML = `<div class="banner">#${pk.no + 1} ${esc(nameOf(pk.memberId))}의 픽(${esc(playerOf(pk).n)})을 바꿀 선수를 고르세요
+      ${isR1(pk.no) ? `<button class="btn small gold" data-changeteam="${pk.no}">NBA 팀만 변경${pk.nbaTeam ? ` (지금 ${esc(pk.nbaTeam)})` : ''}</button>` : ''}
+      <button class="btn small ghost" data-cancel-edit>취소</button></div>`;
   } else {
     S.editPick = null;
-    eb.innerHTML = myTurn() ? `<div class="banner gold">지금 ${esc(nameOf(S.me.memberId))} 차례입니다 · 선수를 지명하세요</div>`
+    eb.innerHTML = myTurn() ? `<div class="banner gold">지금 ${esc(nameOf(S.me.memberId))} 차례입니다 · 선수를 지명하세요${isR1(onClock()) ? ' · 1라운드는 NBA 소속팀도 함께 고릅니다' : ''}</div>`
       : isAdmin() && onClock() != null ? `<div class="banner">관리자 대리 지명 가능 · 현재 #${onClock() + 1} ${esc(nameOf(slots()[onClock()]))}</div>` : '';
   }
   const roster = rosterView();
@@ -314,8 +335,9 @@ function viewTeams() {
     const pls = pks.map((pk) => ({ pk, pl: playerOf(pk) }));
     const ovrs = pls.map((x) => x.pl.o).filter((o) => typeof o === 'number');
     const avg = ovrs.length ? (ovrs.reduce((a, b) => a + b, 0) / ovrs.length).toFixed(1) : '—';
+    const nt = nbaOf(id);
     return `<div class="team ${S.me?.memberId === id ? 'mine' : ''}">
-      <div class="team-head">${order().length ? `<span class="slot">${i + 1}</span>` : ''}<span class="tname">${esc(nameOf(id))}</span><span class="tavg">AVG <b>${avg}</b></span></div>
+      <div class="team-head">${order().length ? `<span class="slot">${i + 1}</span>` : ''}<span class="tname">${esc(nameOf(id))}${nt ? `<span class="tnba">${esc(TEAM_NAME[nt] || nt)}</span>` : ''}</span><span class="tavg">AVG <b>${avg}</b></span></div>
       <div class="team-list">${pls.length ? pls.map(({ pk, pl }) => `<div class="trow"><span class="tno">R${pickInfo(pk.no).round} #${pk.no + 1}</span><span class="tpl">${esc(pl.n)}${pl.tw ? ' <i class="tw">2W</i>' : ''}</span><span class="pos">${esc(pl.pos)}</span><span class="ovr ${ovrClass(pl.o)}">${pl.o ?? '-'}</span></div>`).join('') : '<div class="muted small">아직 지명한 선수가 없습니다</div>'}</div>
     </div>`;
   }).join('')}</div>`;
@@ -404,6 +426,7 @@ function renderAdminLive() {
         ${s.status !== 'ended' && Object.keys(S.picks).length ? '<button class="btn danger" data-reset>드래프트 전체 초기화</button>' : ''}
         ${s.status === 'drafting' || s.status === 'ready' ? '<button class="btn danger" data-end>드래프트 종료 · 오버롤 고정</button>' : ''}
         <button class="btn gold" data-newseason>다음 시즌 만들기</button>
+        <button class="btn danger" data-delseason>이 시즌 삭제</button>
       </div>
       <div class="muted small">픽 수정: DRAFT BOARD에서 해당 픽을 누르면 다른 선수로 바꿀 수 있습니다(바뀐 선수는 남은 선수로 돌아감).</div>
       ${s.id !== S.app.currentSeason ? `<div class="inline"><span class="muted small">지금 보고 있는 시즌은 진행 시즌이 아닙니다.</span><button class="btn small ghost" data-makecurrent>이 시즌을 진행 시즌으로</button></div>` : ''}`;
@@ -497,19 +520,27 @@ async function doPick(pid) {
   if (!r) return toast('명단에 없는 선수입니다', true);
   const pi = pickInfo(n);
   const who = nameOf(slots()[n]);
+  const r1 = isR1(n);
+  S._nba = '';
   const ok = await confirmBox(`<div class="confirm-pick"><div class="eyebrow">ROUND ${pi.round} · PICK ${pi.inRound} · #${n + 1}</div>
     <div class="cp-team">${esc(who)}</div><div class="cp-sel">selects</div>
     <div class="cp-player">${esc(r.n)}</div><div class="cp-meta"><span class="pos">${esc(r.pos)}</span> ${esc(TEAM_NAME[r.t] || r.t)} · <span class="ovr ${ovrClass(r.o)}">${r.o}</span></div>
+    ${r1 ? nbaSelect(null) : ''}
     ${!myTurn() ? '<div class="muted small">관리자 대리 지명입니다.</div>' : ''}</div>`, '지명 확정');
   if (!ok) return;
+  const nba = S._nba;
+  if (r1 && !nba) return toast('1라운드는 NBA 소속팀도 골라야 합니다', true);
   await run('지명', async () => {
     if (onClock() !== n) throw new Error('순번이 이미 넘어갔습니다');
+    if (r1 && nbaTakenMap()[nba]) throw new Error(`${TEAM_NAME[nba]}은(는) 이미 다른 리그원이 골랐습니다`);
     const sid = S.sid;
     const b = writeBatch(db);
     b.set(doc(db, 'seasons', sid, 'picks', String(n)), {
       no: n, memberId: slots()[n], playerId: pid, name: r.n, pos: r.pos ?? '', team: r.t ?? '', ovr: r.o ?? 0, at: serverTimestamp(),
+      ...(r1 ? { nbaTeam: nba } : {}),
     });
     b.set(doc(db, 'seasons', sid, 'taken', pid), { no: n });
+    if (r1) b.set(doc(db, 'seasons', sid, 'nba', nba), { no: n, memberId: slots()[n] });
     b.update(doc(db, 'seasons', sid), { nextPick: n + 1, updatedAt: serverTimestamp() });
     await b.commit();
     toast(`#${n + 1} ${r.n} 지명 완료`);
@@ -539,6 +570,32 @@ async function doChange(no, pid) {
   });
 }
 
+async function doChangeTeam(no) {
+  const pk = S.picks[no];
+  if (!pk || !isR1(no) || !(isAdmin() || canEditPick(pk))) return;
+  S._nba = pk.nbaTeam || '';
+  const ok = await confirmBox(`<b>#${no + 1} ${esc(nameOf(pk.memberId))}</b>의 NBA 소속팀을 바꿉니다.${nbaSelect(pk.nbaTeam || null)}
+    <span class="muted small">이미 다른 리그원이 고른 팀은 고를 수 없습니다.</span>`, '변경');
+  if (!ok) return;
+  const nba = S._nba;
+  if (!nba) return toast('팀을 고르세요', true);
+  if (nba === pk.nbaTeam) return;
+  await run('팀 변경', async () => {
+    if (nbaTakenMap()[nba]) throw new Error(`${TEAM_NAME[nba]}은(는) 이미 다른 리그원이 골랐습니다`);
+    const sid = S.sid;
+    const b = writeBatch(db);
+    b.update(doc(db, 'seasons', sid, 'picks', String(no)), { nbaTeam: nba, at: serverTimestamp() });
+    if (pk.nbaTeam) b.delete(doc(db, 'seasons', sid, 'nba', pk.nbaTeam));
+    b.set(doc(db, 'seasons', sid, 'nba', nba), { no, memberId: pk.memberId });
+    await b.commit();
+    S.editPick = null;
+    toast(`NBA 소속팀을 ${TEAM_NAME[nba]}(으)로 바꿨습니다`);
+    S.tab = 'board';
+    $('#view').innerHTML = '';
+    render();
+  });
+}
+
 async function runLottery() {
   const s = S.season;
   const teams = s.teams || [];
@@ -558,8 +615,8 @@ async function runLottery() {
 }
 
 async function deleteAllPicks(sid) {
-  const [pk, tk] = await Promise.all([getDocs(collection(db, 'seasons', sid, 'picks')), getDocs(collection(db, 'seasons', sid, 'taken'))]);
-  const refs = [...pk.docs, ...tk.docs].map((d) => d.ref);
+  const [pk, tk, nb] = await Promise.all([getDocs(collection(db, 'seasons', sid, 'picks')), getDocs(collection(db, 'seasons', sid, 'taken')), getDocs(collection(db, 'seasons', sid, 'nba'))]);
+  const refs = [...pk.docs, ...tk.docs, ...nb.docs].map((d) => d.ref);
   for (let i = 0; i < refs.length; i += 450) {
     const b = writeBatch(db);
     refs.slice(i, i + 450).forEach((r) => b.delete(r));
@@ -595,15 +652,45 @@ async function newSeason() {
   });
 }
 
+/* 시즌 삭제(관리자): 추첨·지명·NBA 소속팀·종료 고정본까지 모두 지우고, 진행 시즌이면 남은 최신 시즌으로 넘김 */
+async function deleteSeason() {
+  const s = S.season;
+  if (!s) return;
+  const sid = S.sid;
+  const sname = String(s.name || '').trim();
+  S._delName = '';
+  const go = await modal(`<b>시즌 삭제</b><br><b>${esc(sname)}</b>의 추첨 결과·지명·NBA 소속팀·종료 기록이 모두 지워지고 되돌릴 수 없습니다.<br>리그원 명단과 2K 명단은 그대로 남습니다.
+    <label class="block">확인을 위해 시즌 이름을 그대로 입력하세요<input id="delName" autocomplete="off" placeholder="${esc(sname)}"></label>`,
+  [{ label: '취소', value: null }, { label: '삭제', value: 'ok', cls: 'btn danger' }]);
+  if (!go) return;
+  if (S._delName !== sname) return toast('시즌 이름이 맞지 않아 삭제하지 않았습니다', true);
+  await run('시즌 삭제', async () => {
+    await deleteAllPicks(sid);
+    const snaps = await getDocs(collection(db, 'seasons', sid, 'snap'));
+    const rest = S.seasons.filter((x) => x.id !== sid);
+    const wasCurrent = S.app.currentSeason === sid;
+    const b = writeBatch(db);
+    snaps.docs.forEach((d) => b.delete(d.ref));
+    if (wasCurrent) b.set(doc(db, 'meta', 'app'), { currentSeason: rest[0]?.id || null }, { merge: true });
+    b.delete(doc(db, 'seasons', sid));
+    await b.commit();
+    S.followCurrent = true;
+    setSeason(wasCurrent ? rest[0]?.id || null : S.app.currentSeason || null);
+    toast(`${sname} 시즌을 삭제했습니다`);
+  });
+}
+
 /* ───────── 이벤트 ───────── */
 document.addEventListener('input', (e) => {
   if (e.target.id === 'q') { S.q = e.target.value; S.showAll = false; renderPlayerList(); }
   if (e.target.id === 'nsName') S._nsName = e.target.value.trim();
+  if (e.target.id === 'delName') S._delName = e.target.value.trim();
 });
 document.addEventListener('change', async (e) => {
   const t = e.target;
   if (t.id === 'seasonSel') { S.followCurrent = t.value === S.app.currentSeason; setSeason(t.value); }
   if (t.id === 'teamF') { S.team = t.value; renderPlayerList(); }
+  if (t.id === 'nbaSel') S._nba = t.value;
   if (t.id === 'avail') { S.onlyAvail = t.checked; renderPlayerList(); }
   if (t.id === 'impJson' && t.files[0]) {
     await run('JSON 가져오기', async () => {
@@ -634,6 +721,7 @@ document.addEventListener('click', async (e) => {
   if ('showall' in d) { S.showAll = true; renderPlayerList(); return; }
   if (d.pick) return doPick(d.pick);
   if (d.change) return doChange(S.editPick, d.change);
+  if (d.changeteam != null && d.changeteam !== '') return doChangeTeam(+d.changeteam);
   if ('cancelEdit' in d) { S.editPick = null; renderPlayerList(); return; }
   if (d.edit != null && d.edit !== '') {
     const pk = S.picks[+d.edit];
@@ -666,6 +754,7 @@ document.addEventListener('click', async (e) => {
     });
   }
   if ('newseason' in d) return newSeason();
+  if ('delseason' in d) { if (!isAdmin()) return; return deleteSeason(); }
   if ('makecurrent' in d) return run('변경', async () => { await setDoc(doc(db, 'meta', 'app'), { currentSeason: S.sid }, { merge: true }); S.followCurrent = true; });
   if ('saveseason' in d) {
     const s = S.season;

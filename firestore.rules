@@ -61,6 +61,18 @@ service cloud.firestore {
       function season() { return get(/databases/$(db)/documents/seasons/$(sid)).data; }
       function seasonAfter() { return getAfter(/databases/$(db)/documents/seasons/$(sid)).data; }
       function inRoster(pid) { return pid in get(/databases/$(db)/documents/roster/current).data.p; }
+      function pickAfter(n) { return getAfter(/databases/$(db)/documents/seasons/$(sid)/picks/$(string(n))).data; }
+      // NBA 소속팀: 1라운드 지명 때 함께 고르고, 팀당 1명 (seasons/{sid}/nba/{팀 약자} 문서로 중복 방지)
+      function r1(n) { return n < season().order.size(); }
+      function validTeam(t) {
+        return t in ['ATL', 'BOS', 'BKN', 'CHA', 'CHI', 'CLE', 'DAL', 'DEN', 'DET', 'GSW', 'HOU', 'IND', 'LAC', 'LAL', 'MEM',
+          'MIA', 'MIL', 'MIN', 'NOP', 'NYK', 'OKC', 'ORL', 'PHI', 'PHX', 'POR', 'SAC', 'SAS', 'TOR', 'UTA', 'WAS'];
+      }
+      function nbaFree(t) {
+        return t is string && validTeam(t)
+          && !exists(/databases/$(db)/documents/seasons/$(sid)/nba/$(t))
+          && existsAfter(/databases/$(db)/documents/seasons/$(sid)/nba/$(t));
+      }
 
       allow read: if true;
       allow create, delete: if isAdmin();
@@ -89,30 +101,56 @@ service cloud.firestore {
           && int(no) == season().nextPick
           && season().slots[season().nextPick] == myId()
           && seasonAfter().nextPick == season().nextPick + 1
-          && request.resource.data.keys().hasOnly(['no', 'memberId', 'playerId', 'name', 'pos', 'team', 'ovr', 'at'])
+          && request.resource.data.keys().hasOnly(['no', 'memberId', 'playerId', 'name', 'pos', 'team', 'ovr', 'at', 'nbaTeam'])
           && request.resource.data.no == int(no)
           && request.resource.data.memberId == myId()
           && inRoster(request.resource.data.playerId)
           && !exists(/databases/$(db)/documents/seasons/$(sid)/taken/$(request.resource.data.playerId))
           && existsAfter(/databases/$(db)/documents/seasons/$(sid)/taken/$(request.resource.data.playerId))
+          && ((!r1(int(no)) && !('nbaTeam' in request.resource.data))
+            || (r1(int(no)) && nbaFree(request.resource.data.get('nbaTeam', ''))))
         );
-        // 자기 픽 수정: 다음 순번이 아직 안 뽑았을 때만
+        // 자기 픽 수정: 다음 순번이 아직 안 뽑았을 때만 (선수 변경 또는 1라운드 NBA 팀 변경)
         allow update: if isAdmin() || (
           isMember()
           && season().status == 'drafting'
           && resource.data.memberId == myId()
           && season().nextPick == resource.data.no + 1
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['playerId', 'name', 'pos', 'team', 'ovr', 'at'])
-          && inRoster(request.resource.data.playerId)
-          && !exists(/databases/$(db)/documents/seasons/$(sid)/taken/$(request.resource.data.playerId))
-          && existsAfter(/databases/$(db)/documents/seasons/$(sid)/taken/$(request.resource.data.playerId))
-          && !existsAfter(/databases/$(db)/documents/seasons/$(sid)/taken/$(resource.data.playerId))
+          && ((
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['playerId', 'name', 'pos', 'team', 'ovr', 'at'])
+            && inRoster(request.resource.data.playerId)
+            && !exists(/databases/$(db)/documents/seasons/$(sid)/taken/$(request.resource.data.playerId))
+            && existsAfter(/databases/$(db)/documents/seasons/$(sid)/taken/$(request.resource.data.playerId))
+            && !existsAfter(/databases/$(db)/documents/seasons/$(sid)/taken/$(resource.data.playerId))
+          ) || (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nbaTeam', 'at'])
+            && r1(resource.data.no)
+            && nbaFree(request.resource.data.get('nbaTeam', ''))
+            && (!('nbaTeam' in resource.data)
+              || !existsAfter(/databases/$(db)/documents/seasons/$(sid)/nba/$(resource.data.nbaTeam)))
+          ))
+        );
+      }
+
+      // NBA 소속팀 표시 (팀당 1명)
+      match /nba/{t} {
+        allow read: if true;
+        allow create: if isAdmin() || (
+          isMember()
+          && request.resource.data.keys().hasOnly(['no', 'memberId'])
+          && request.resource.data.memberId == myId()
+          && pickAfter(request.resource.data.no).memberId == myId()
+          && pickAfter(request.resource.data.no).get('nbaTeam', '') == t
+        );
+        allow delete: if isAdmin() || (
+          isMember()
+          && resource.data.memberId == myId()
+          && pickAfter(resource.data.no).get('nbaTeam', '') != t
         );
       }
 
       // 뽑힌 선수 표시 (중복 지명 방지)
       match /taken/{pid} {
-        function pickAfter(n) { return getAfter(/databases/$(db)/documents/seasons/$(sid)/picks/$(string(n))).data; }
         allow read: if true;
         allow create: if isAdmin() || (
           isMember()

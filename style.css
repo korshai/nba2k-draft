@@ -249,6 +249,11 @@ input:focus, select:focus, textarea:focus { border-color: var(--gold) !important
 .sheet { width: min(460px, 100%); background: linear-gradient(180deg, #121b2f, #0b1222); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 30px 80px rgba(0, 0, 0, .6); }
 .sheet-body { padding: 22px 22px 8px; line-height: 1.6; }
 .sheet-body input { width: 100%; margin-top: 8px; }
+.sheet select { width: 100%; background: rgba(255, 255, 255, .04); border: 1px solid var(--line2); border-radius: 8px; padding: 9px 12px; outline: none; }
+.sheet select option { background: var(--bg2); }
+.nbapick { margin: 12px 0 6px; text-align: left; }
+.nba { font-family: var(--display); font-size: 10.5px; letter-spacing: .1em; color: var(--gold2); border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; margin-left: 4px; font-weight: 500; }
+.tnba { display: block; font-size: 11.5px; font-weight: 500; color: var(--gold2); margin-top: 2px; }
 .sheet-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 18px 18px; }
 .confirm-pick { text-align: center; }
 .cp-team { font-weight: 700; font-size: 18px; margin-top: 8px; }
