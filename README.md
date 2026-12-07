@@ -38,3 +38,14 @@ Firestore 읽기 5만/일, 쓰기 2만/일.
 - 요약 문서가 없는 옛 시즌은 picks 컬렉션을 직접 읽어 그대로 보이고, 관리자가 그 시즌을 열면 요약 문서를 1회 만든다
 - 오프라인 저장(persistence)은 쓰지 않음
 - 배포 순서: 규칙 먼저(`firebase deploy --only firestore:rules`), 그다음 사이트. `index.html`의 `app.js?v=` 값을 바꿔 캐시된 옛 화면을 막는다
+
+## 되돌리기 (요약 문서 변경 6e20e27 취소)
+사이트를 먼저 되돌리고 바로 이어서 규칙을 되돌린다(PowerShell, 한 줄씩).
+```powershell
+cd "C:\Users\yucha\thunderup\결과물\nba2k-draft"
+git revert --no-edit 6e20e27
+git push
+firebase deploy --only firestore:rules --project nba2k-draft-korshai
+```
+- 사이트를 되돌린 뒤에는 브라우저 캐시 때문에 최대 10분 정도 새 화면이 남을 수 있다. 그동안 지명이 거부되면 새로고침하라고 안내한다
+- 되돌린 동안 옛 코드로 지명하면 `seasons/{sid}/board/main`이 갱신되지 않는다. 나중에 다시 배포하기 전에 해당 시즌의 `board/main`을 지워야 한다(관리자가 열면 새로 만들어짐)
