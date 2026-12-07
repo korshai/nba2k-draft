@@ -4,7 +4,7 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/fireba
 import { getAuth, signInAnonymously, onAuthStateChanged, connectAuthEmulator } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 import {
   getFirestore, connectFirestoreEmulator, doc, getDoc, getDocs, setDoc, updateDoc, collection,
-  onSnapshot, writeBatch, query, orderBy, serverTimestamp,
+  onSnapshot, writeBatch, query, orderBy, serverTimestamp, runTransaction, deleteField,
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { firebaseConfig } from './firebase-config.js';
 
@@ -76,11 +76,23 @@ const S = {
   sid: null, followCurrent: true, season: null, picks: {}, snap: null,
   tab: 'board', q: '', pos: 'ALL', team: 'ALL', onlyAvail: true, editPick: null, showAll: false,
   seasonSubs: [], keysSub: null, revealed: null,
+  // 지명 요약 문서(seasons/{sid}/board/main): 있으면 picks 컬렉션 대신 이 문서 1개만 구독한다
+  boardOn: false, picksSub: null, seasonDocSub: null, seasonsLoaded: false, rebuilding: null,
 };
 
 /* ───────── Firebase ───────── */
 const configured = !String(firebaseConfig.apiKey).startsWith('YOUR');
 let db, auth;
+
+/* 지명 요약 문서 seasons/{sid}/board/main = { p: { "픽번호": picks/{픽번호} 문서와 똑같은 내용 } }
+   picks 를 쓰는 모든 batch·트랜잭션이 같은 칸을 함께 쓴다(firestore.rules 가 같은지 검사) */
+const boardRef = (sid) => doc(db, 'seasons', sid, 'board', 'main');
+const cellUpdate = (no, fields) => Object.fromEntries(Object.entries(fields).map(([k, v]) => [`p.${no}.${k}`, v]));
+function picksFromBoard(p) {
+  const out = {};
+  for (const v of Object.values(p || {})) out[v.no] = v;
+  return out;
+}
 
 /* ───────── 계산 ───────── */
 const slots = () => S.season?.slots || [];
@@ -534,15 +546,39 @@ async function doPick(pid) {
     if (onClock() !== n) throw new Error('순번이 이미 넘어갔습니다');
     if (r1 && nbaTakenMap()[nba]) throw new Error(`${TEAM_NAME[nba]}은(는) 이미 다른 리그원이 골랐습니다`);
     const sid = S.sid;
-    const b = writeBatch(db);
-    b.set(doc(db, 'seasons', sid, 'picks', String(n)), {
-      no: n, memberId: slots()[n], playerId: pid, name: r.n, pos: r.pos ?? '', team: r.t ?? '', ovr: r.o ?? 0, at: serverTimestamp(),
+    const board = S.boardOn;
+    const memberId = slots()[n];
+    const seasonRef = doc(db, 'seasons', sid);
+    const takenRef = doc(db, 'seasons', sid, 'taken', pid);
+    const nbaRef = r1 ? doc(db, 'seasons', sid, 'nba', nba) : null;
+    const pick = {
+      no: n, memberId, playerId: pid, name: r.n, pos: r.pos ?? '', team: r.t ?? '', ovr: r.o ?? 0, at: serverTimestamp(),
       ...(r1 ? { nbaTeam: nba } : {}),
-    });
-    b.set(doc(db, 'seasons', sid, 'taken', pid), { no: n });
-    if (r1) b.set(doc(db, 'seasons', sid, 'nba', nba), { no: n, memberId: slots()[n] });
-    b.update(doc(db, 'seasons', sid), { nextPick: n + 1, updatedAt: serverTimestamp() });
-    await b.commit();
+    };
+    const write = (w) => {
+      w.set(doc(db, 'seasons', sid, 'picks', String(n)), pick);
+      w.set(takenRef, { no: n });
+      if (r1) w.set(nbaRef, { no: n, memberId });
+      w.update(seasonRef, { nextPick: n + 1, updatedAt: serverTimestamp() });
+      if (board) w.update(boardRef(sid), { [`p.${n}`]: pick }); // 요약 문서의 같은 칸(규칙이 picks 문서와 같은지 검사)
+    };
+    if (isAdmin()) {
+      // 관리자는 규칙의 순번 검사를 받지 않으므로 트랜잭션으로 순번·선수·팀을 서버 값으로 다시 확인한다(본인 지명과 겹치면 한쪽만 성공)
+      await runTransaction(db, async (tx) => {
+        const ss = await tx.get(seasonRef);
+        const tk = await tx.get(takenRef);
+        const nb = nbaRef ? await tx.get(nbaRef) : null;
+        const s = ss.exists() ? ss.data() : null;
+        if (!s || s.status !== 'drafting' || s.nextPick !== n) throw new Error('순번이 이미 넘어갔습니다');
+        if (tk.exists()) throw new Error(`${r.n}은(는) 이미 지명된 선수입니다`);
+        if (nb?.exists()) throw new Error(`${TEAM_NAME[nba]}은(는) 이미 다른 리그원이 골랐습니다`);
+        write(tx);
+      });
+    } else {
+      const b = writeBatch(db);
+      write(b);
+      await b.commit();
+    }
     toast(`#${n + 1} ${r.n} 지명 완료`);
     S.tab = 'board';
     render();
@@ -558,11 +594,30 @@ async function doChange(no, pid) {
   if (!ok) return;
   await run('픽 변경', async () => {
     const sid = S.sid;
-    const b = writeBatch(db);
-    b.update(doc(db, 'seasons', sid, 'picks', String(no)), { playerId: pid, name: r.n, pos: r.pos ?? '', team: r.t ?? '', ovr: r.o ?? 0, at: serverTimestamp() });
-    b.delete(doc(db, 'seasons', sid, 'taken', old.playerId));
-    b.set(doc(db, 'seasons', sid, 'taken', pid), { no });
-    await b.commit();
+    const board = S.boardOn;
+    const pickRef = doc(db, 'seasons', sid, 'picks', String(no));
+    const takenRef = doc(db, 'seasons', sid, 'taken', pid);
+    const upd = { playerId: pid, name: r.n, pos: r.pos ?? '', team: r.t ?? '', ovr: r.o ?? 0, at: serverTimestamp() };
+    const write = (w, oldPid) => {
+      w.update(pickRef, upd);
+      w.delete(doc(db, 'seasons', sid, 'taken', oldPid));
+      w.set(takenRef, { no });
+      if (board) w.update(boardRef(sid), cellUpdate(no, upd));
+    };
+    if (isAdmin()) {
+      // 관리자 수정은 서버의 현재 픽을 읽고 쓴다(본인 수정·다른 지명과 겹쳐도 taken 이 어긋나지 않게)
+      await runTransaction(db, async (tx) => {
+        const cur = await tx.get(pickRef);
+        const tk = await tx.get(takenRef);
+        if (!cur.exists()) throw new Error('픽이 이미 지워졌습니다');
+        if (tk.exists()) throw new Error(`${r.n}은(는) 이미 지명된 선수입니다`);
+        write(tx, cur.data().playerId);
+      });
+    } else {
+      const b = writeBatch(db);
+      write(b, old.playerId);
+      await b.commit();
+    }
     S.editPick = null;
     toast('픽을 바꿨습니다');
     S.tab = 'board';
@@ -583,11 +638,29 @@ async function doChangeTeam(no) {
   await run('팀 변경', async () => {
     if (nbaTakenMap()[nba]) throw new Error(`${TEAM_NAME[nba]}은(는) 이미 다른 리그원이 골랐습니다`);
     const sid = S.sid;
-    const b = writeBatch(db);
-    b.update(doc(db, 'seasons', sid, 'picks', String(no)), { nbaTeam: nba, at: serverTimestamp() });
-    if (pk.nbaTeam) b.delete(doc(db, 'seasons', sid, 'nba', pk.nbaTeam));
-    b.set(doc(db, 'seasons', sid, 'nba', nba), { no, memberId: pk.memberId });
-    await b.commit();
+    const board = S.boardOn;
+    const pickRef = doc(db, 'seasons', sid, 'picks', String(no));
+    const nbaRef = doc(db, 'seasons', sid, 'nba', nba);
+    const upd = { nbaTeam: nba, at: serverTimestamp() };
+    const write = (w, oldTeam, memberId) => {
+      w.update(pickRef, upd);
+      if (oldTeam) w.delete(doc(db, 'seasons', sid, 'nba', oldTeam));
+      w.set(nbaRef, { no, memberId });
+      if (board) w.update(boardRef(sid), cellUpdate(no, upd));
+    };
+    if (isAdmin()) {
+      await runTransaction(db, async (tx) => {
+        const cur = await tx.get(pickRef);
+        const nb = await tx.get(nbaRef);
+        if (!cur.exists()) throw new Error('픽이 이미 지워졌습니다');
+        if (nb.exists()) throw new Error(`${TEAM_NAME[nba]}은(는) 이미 다른 리그원이 골랐습니다`);
+        write(tx, cur.data().nbaTeam, cur.data().memberId);
+      });
+    } else {
+      const b = writeBatch(db);
+      write(b, pk.nbaTeam, pk.memberId);
+      await b.commit();
+    }
     S.editPick = null;
     toast(`NBA 소속팀을 ${TEAM_NAME[nba]}(으)로 바꿨습니다`);
     S.tab = 'board';
@@ -614,12 +687,16 @@ async function runLottery() {
   });
 }
 
-async function deleteAllPicks(sid) {
+async function deleteAllPicks(sid, board) {
   const [pk, tk, nb] = await Promise.all([getDocs(collection(db, 'seasons', sid, 'picks')), getDocs(collection(db, 'seasons', sid, 'taken')), getDocs(collection(db, 'seasons', sid, 'nba'))]);
   const refs = [...pk.docs, ...tk.docs, ...nb.docs].map((d) => d.ref);
   for (let i = 0; i < refs.length; i += 450) {
     const b = writeBatch(db);
-    refs.slice(i, i + 450).forEach((r) => b.delete(r));
+    const chunk = refs.slice(i, i + 450);
+    chunk.forEach((r) => b.delete(r));
+    // 지운 픽의 칸을 같은 batch에서 요약 문서에서도 지운다(요약 문서와 picks 가 어느 순간에도 같게)
+    const cells = chunk.filter((r) => r.parent.id === 'picks').map((r) => [`p.${r.id}`, deleteField()]);
+    if (board && cells.length) b.update(boardRef(sid), Object.fromEntries(cells));
     await b.commit();
   }
 }
@@ -645,6 +722,7 @@ async function newSeason() {
       teams: (prev?.teams || []).filter((id) => S.people[id] && !S.people[id].removed), balls: prev?.balls || {},
       nextPick: 0, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
     });
+    b.set(boardRef(ref.id), { p: {} });
     b.set(doc(db, 'meta', 'app'), { currentSeason: ref.id }, { merge: true });
     await b.commit();
     S.followCurrent = true;
@@ -665,12 +743,13 @@ async function deleteSeason() {
   if (!go) return;
   if (S._delName !== sname) return toast('시즌 이름이 맞지 않아 삭제하지 않았습니다', true);
   await run('시즌 삭제', async () => {
-    await deleteAllPicks(sid);
+    await deleteAllPicks(sid, S.boardOn);
     const snaps = await getDocs(collection(db, 'seasons', sid, 'snap'));
     const rest = S.seasons.filter((x) => x.id !== sid);
     const wasCurrent = S.app.currentSeason === sid;
     const b = writeBatch(db);
     snaps.docs.forEach((d) => b.delete(d.ref));
+    b.delete(boardRef(sid));
     if (wasCurrent) b.set(doc(db, 'meta', 'app'), { currentSeason: rest[0]?.id || null }, { merge: true });
     b.delete(doc(db, 'seasons', sid));
     await b.commit();
@@ -738,8 +817,10 @@ document.addEventListener('click', async (e) => {
   if ('reset' in d) {
     if (!(await confirmBox('<b>드래프트 전체 초기화</b><br>이 시즌의 모든 지명이 지워집니다. 추첨 순번은 유지됩니다.', '초기화'))) return;
     return run('초기화', async () => {
-      await deleteAllPicks(S.sid);
-      await updateDoc(doc(db, 'seasons', S.sid), { nextPick: 0, status: S.season.order?.length ? 'ready' : 'setup', updatedAt: serverTimestamp() });
+      const sid = S.sid;
+      // 순번을 먼저 되돌려(지명 불가 상태) 초기화 도중 새 지명이 끼어들지 못하게 한 뒤 지명을 지운다
+      await updateDoc(doc(db, 'seasons', sid), { nextPick: 0, status: S.season.order?.length ? 'ready' : 'setup', updatedAt: serverTimestamp() });
+      await deleteAllPicks(sid, S.boardOn);
       toast('초기화했습니다');
     });
   }
@@ -856,16 +937,76 @@ document.addEventListener('click', async (e) => {
 });
 
 /* ───────── 구독 ───────── */
+function stopLegacyPicks() { if (S.picksSub) { S.picksSub(); S.picksSub = null; } }
+function stopSeasonDoc() { if (S.seasonDocSub) { S.seasonDocSub(); S.seasonDocSub = null; } }
+
+/* 시즌 문서는 시즌 목록 구독에서 꺼내 쓴다(같은 문서를 두 번 구독하지 않아 지명 1번당 읽기 1회 절약).
+   목록에 없을 때(삭제된 시즌, createdAt 이 아직 없는 시즌 등)만 예전처럼 시즌 문서를 따로 구독한다 */
+function syncSeason() {
+  if (!S.sid || !S.seasonsLoaded) return;
+  const s = S.seasons.find((x) => x.id === S.sid);
+  if (s) { stopSeasonDoc(); S.season = s; return; }
+  if (S.seasonDocSub) return;
+  S.season = null;
+  const sid = S.sid;
+  S.seasonDocSub = onSnapshot(doc(db, 'seasons', sid), (d) => {
+    if (S.sid !== sid || S.seasons.some((x) => x.id === sid)) return;
+    S.season = d.exists() ? { id: d.id, ...d.data() } : null;
+    render();
+  });
+}
+
+/* 옛 시즌(요약 문서 없음)을 관리자 화면이 열면 picks 컬렉션으로 요약 문서를 1회 만든다.
+   트랜잭션이 시즌 문서와 모든 픽 문서를 읽으므로, 그 사이 지명·수정·초기화가 끼면 처음부터 다시 읽어 만든다 */
+async function rebuildBoard(sid) {
+  if (S.rebuilding === sid) return;
+  S.rebuilding = sid;
+  try {
+    await runTransaction(db, async (tx) => {
+      const ref = boardRef(sid);
+      const bd = await tx.get(ref);
+      const ss = await tx.get(doc(db, 'seasons', sid));
+      if (bd.exists() || !ss.exists()) return;
+      const list = await getDocs(collection(db, 'seasons', sid, 'picks'));
+      const cur = await Promise.all(list.docs.map((d) => tx.get(d.ref)));
+      const p = {};
+      for (const d of cur) if (d.exists()) p[d.id] = d.data();
+      tx.set(ref, { p });
+    });
+  } catch (e) {
+    console.warn('요약 문서 만들기 실패', e);
+  } finally {
+    if (S.rebuilding === sid) S.rebuilding = null;
+  }
+}
+
 function setSeason(sid) {
   S.seasonSubs.forEach((u) => u());
   S.seasonSubs = [];
-  S.sid = sid; S.season = null; S.picks = {}; S.snap = null; S.editPick = null; S.admSeasonFor = null;
+  stopLegacyPicks();
+  stopSeasonDoc();
+  S.sid = sid; S.season = null; S.picks = {}; S.snap = null; S.editPick = null; S.admSeasonFor = null; S.boardOn = false;
   if (!sid) { render(); return; }
-  S.seasonSubs.push(onSnapshot(doc(db, 'seasons', sid), (d) => { S.season = d.exists() ? { id: d.id, ...d.data() } : null; render(); }));
-  S.seasonSubs.push(onSnapshot(collection(db, 'seasons', sid, 'picks'), (qs) => {
-    S.picks = {};
-    qs.forEach((d) => { S.picks[d.data().no] = d.data(); });
-    render();
+  syncSeason();
+  S.seasonSubs.push(onSnapshot(boardRef(sid), (d) => {
+    if (d.exists()) {
+      stopLegacyPicks();
+      S.boardOn = true;
+      S.picks = picksFromBoard(d.data().p);
+      render();
+      return;
+    }
+    // 요약 문서가 없는 옛 시즌: 예전처럼 picks 컬렉션을 구독한다
+    S.boardOn = false;
+    if (!S.picksSub) {
+      S.picksSub = onSnapshot(collection(db, 'seasons', sid, 'picks'), (qs) => {
+        if (S.sid !== sid || S.boardOn) return;
+        S.picks = {};
+        qs.forEach((x) => { S.picks[x.data().no] = x.data(); });
+        render();
+      });
+    }
+    if (isAdmin() && !d.metadata.fromCache) rebuildBoard(sid);
   }));
   S.seasonSubs.push(onSnapshot(doc(db, 'seasons', sid, 'snap', 'roster'), (d) => { S.snap = d.exists() ? d.data().p : null; render(); }));
 }
@@ -878,7 +1019,11 @@ function subscribeAll() {
   });
   onSnapshot(collection(db, 'people'), (qs) => { S.people = {}; qs.forEach((d) => (S.people[d.id] = d.data())); render(); });
   onSnapshot(doc(db, 'roster', 'current'), (d) => { S.roster = d.exists() ? d.data().p || {} : {}; S.rosterAt = d.exists() ? d.data().at : null; render(); });
-  onSnapshot(query(collection(db, 'seasons'), orderBy('createdAt', 'desc')), (qs) => { S.seasons = qs.docs.map((d) => ({ id: d.id, ...d.data() })); renderTop(); });
+  onSnapshot(query(collection(db, 'seasons'), orderBy('createdAt', 'desc')), (qs) => {
+    S.seasons = qs.docs.map((d) => ({ id: d.id, ...d.data() }));
+    S.seasonsLoaded = true;
+    if (S.sid) { syncSeason(); render(); } else renderTop();
+  });
   if (isAdmin()) {
     S.keysSub = onSnapshot(collection(db, 'keys'), (qs) => { S.keys = qs.docs.map((d) => ({ id: d.id, ...d.data() })); if (S.tab === 'admin') renderAdminLive(); });
   }
@@ -929,6 +1074,7 @@ async function boot() {
   if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname) && params.has('emu')) {
     connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
     connectFirestoreEmulator(db, '127.0.0.1', 8080);
+    window.__S = S; // 로컬 에뮬레이터 시험 전용(배포 주소에서는 실행되지 않음)
   }
   const k = params.get('k');
   if (k) {

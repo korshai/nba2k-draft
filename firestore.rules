@@ -73,6 +73,20 @@ service cloud.firestore {
           && !exists(/databases/$(db)/documents/seasons/$(sid)/nba/$(t))
           && existsAfter(/databases/$(db)/documents/seasons/$(sid)/nba/$(t));
       }
+      // 지명 요약 문서 board/main: p.{픽번호} 칸이 picks/{픽번호} 문서와 항상 똑같아야 한다.
+      // 요약 문서가 없는 옛 시즌은 예전 규칙 그대로(관리자 화면이 열면 요약 문서를 만들고, 그때부터 검사)
+      function boardAfterExists() { return existsAfter(/databases/$(db)/documents/seasons/$(sid)/board/main); }
+      function boardAfter() { return getAfter(/databases/$(db)/documents/seasons/$(sid)/board/main).data; }
+      function boardSynced(no) { return !boardAfterExists() || boardAfter().p.get(no, null) == request.resource.data; }
+      function boardDropped(no) { return !boardAfterExists() || !(no in boardAfter().p); }
+      // 리그원이 쓰는 요약 문서 칸: 바뀐 칸이 정확히 1개, 지금 지명할 칸(nextPick) 또는 방금 지명한 칸(nextPick-1),
+      // 내용은 같은 batch 뒤의 picks 문서와 똑같고 그 픽이 본인 것
+      function cellOk(ch, k) {
+        return ch.hasOnly([k])
+          && k in request.resource.data.p
+          && request.resource.data.p[k] == pickAfter(k)
+          && request.resource.data.p[k].memberId == myId();
+      }
 
       allow read: if true;
       allow create, delete: if isAdmin();
@@ -84,6 +98,8 @@ service cloud.firestore {
         && request.resource.data.nextPick == resource.data.nextPick + 1
         && resource.data.slots[resource.data.nextPick] == myId()
         && existsAfter(/databases/$(db)/documents/seasons/$(sid)/picks/$(string(resource.data.nextPick)))
+        && (!boardAfterExists()
+          || boardAfter().p.get(string(resource.data.nextPick), null) == pickAfter(resource.data.nextPick))
       );
 
       // 종료 시점 명단 고정본
@@ -92,10 +108,24 @@ service cloud.firestore {
         allow write: if isAdmin();
       }
 
+      // 지명 요약 문서(화면은 picks 대신 이 문서 1개를 구독)
+      match /board/{b} {
+        allow read: if true;
+        allow create, delete: if isAdmin() && b == 'main';
+        allow update: if b == 'main' && (isAdmin() || (
+          isMember()
+          && season().status == 'drafting'
+          && request.resource.data.keys().hasOnly(['p'])
+          && request.resource.data.p.diff(resource.data.p).affectedKeys().size() == 1
+          && (cellOk(request.resource.data.p.diff(resource.data.p).affectedKeys(), string(season().nextPick))
+            || cellOk(request.resource.data.p.diff(resource.data.p).affectedKeys(), string(season().nextPick - 1)))
+        ));
+      }
+
       match /picks/{no} {
         allow read: if true;
-        allow delete: if isAdmin();
-        allow create: if isAdmin() || (
+        allow delete: if isAdmin() && boardDropped(no);
+        allow create: if (isAdmin() && boardSynced(no)) || (
           isMember()
           && season().status == 'drafting'
           && int(no) == season().nextPick
@@ -111,11 +141,12 @@ service cloud.firestore {
             || (r1(int(no)) && nbaFree(request.resource.data.get('nbaTeam', ''))))
         );
         // 자기 픽 수정: 다음 순번이 아직 안 뽑았을 때만 (선수 변경 또는 1라운드 NBA 팀 변경)
-        allow update: if isAdmin() || (
+        allow update: if (isAdmin() && boardSynced(no)) || (
           isMember()
           && season().status == 'drafting'
           && resource.data.memberId == myId()
           && season().nextPick == resource.data.no + 1
+          && boardSynced(no)
           && ((
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['playerId', 'name', 'pos', 'team', 'ovr', 'at'])
             && inRoster(request.resource.data.playerId)
