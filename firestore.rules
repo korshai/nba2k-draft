@@ -4,23 +4,23 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{db}/documents {
 
-    function p(path) { return /databases/$(db)/documents/$(path); }
+    // 경로는 직접 쓴다: $(...) 안의 '/'는 경로 구분이 아니라 한 칸(ID)의 글자로 취급돼 'meta/setup' 같은 문자열 경로는 존재 확인이 항상 실패한다
     function signedIn() { return request.auth != null; }
-    function hasSess() { return signedIn() && exists(p('sessions/' + request.auth.uid)); }
-    function tok() { return get(p('sessions/' + request.auth.uid)).data.token; }
-    function isMember() { return hasSess() && exists(p('keys/' + tok())); }
-    function keyData() { return get(p('keys/' + tok())).data; }
+    function hasSess() { return signedIn() && exists(/databases/$(db)/documents/sessions/$(request.auth.uid)); }
+    function tok() { return get(/databases/$(db)/documents/sessions/$(request.auth.uid)).data.token; }
+    function isMember() { return hasSess() && exists(/databases/$(db)/documents/keys/$(tok())); }
+    function keyData() { return get(/databases/$(db)/documents/keys/$(tok())).data; }
     function isAdmin() { return isMember() && keyData().admin == true; }
     function myId() { return keyData().memberId; }
     function bootstrapping() {
-      return signedIn() && !exists(p('meta/setup')) && existsAfter(p('meta/setup'));
+      return signedIn() && !exists(/databases/$(db)/documents/meta/setup) && existsAfter(/databases/$(db)/documents/meta/setup);
     }
 
     // 최초 1회 관리자 만들기 (meta/setup 이 생기면 다시는 못 함)
     match /meta/setup {
       allow read: if true;
-      allow create: if signedIn() && !exists(p('meta/setup'))
-        && existsAfter(p('keys/' + request.resource.data.token));
+      allow create: if signedIn() && !exists(/databases/$(db)/documents/meta/setup)
+        && existsAfter(/databases/$(db)/documents/keys/$(request.resource.data.token));
     }
     // 앱 설정 (현재 시즌 등)
     match /meta/app {
@@ -42,7 +42,7 @@ service cloud.firestore {
       allow create, update: if signedIn() && request.auth.uid == uid
         && request.resource.data.keys().hasOnly(['token'])
         && request.resource.data.token is string
-        && existsAfter(p('keys/' + request.resource.data.token));
+        && existsAfter(/databases/$(db)/documents/keys/$(request.resource.data.token));
     }
 
     // 리그원 공개 정보 (이름)
@@ -58,9 +58,9 @@ service cloud.firestore {
     }
 
     match /seasons/{sid} {
-      function season() { return get(p('seasons/' + sid)).data; }
-      function seasonAfter() { return getAfter(p('seasons/' + sid)).data; }
-      function inRoster(pid) { return pid in get(p('roster/current')).data.p; }
+      function season() { return get(/databases/$(db)/documents/seasons/$(sid)).data; }
+      function seasonAfter() { return getAfter(/databases/$(db)/documents/seasons/$(sid)).data; }
+      function inRoster(pid) { return pid in get(/databases/$(db)/documents/roster/current).data.p; }
 
       allow read: if true;
       allow create, delete: if isAdmin();
@@ -71,7 +71,7 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nextPick', 'updatedAt'])
         && request.resource.data.nextPick == resource.data.nextPick + 1
         && resource.data.slots[resource.data.nextPick] == myId()
-        && existsAfter(p('seasons/' + sid + '/picks/' + string(resource.data.nextPick)))
+        && existsAfter(/databases/$(db)/documents/seasons/$(sid)/picks/$(string(resource.data.nextPick)))
       );
 
       // 종료 시점 명단 고정본
@@ -93,8 +93,8 @@ service cloud.firestore {
           && request.resource.data.no == int(no)
           && request.resource.data.memberId == myId()
           && inRoster(request.resource.data.playerId)
-          && !exists(p('seasons/' + sid + '/taken/' + request.resource.data.playerId))
-          && existsAfter(p('seasons/' + sid + '/taken/' + request.resource.data.playerId))
+          && !exists(/databases/$(db)/documents/seasons/$(sid)/taken/$(request.resource.data.playerId))
+          && existsAfter(/databases/$(db)/documents/seasons/$(sid)/taken/$(request.resource.data.playerId))
         );
         // 자기 픽 수정: 다음 순번이 아직 안 뽑았을 때만
         allow update: if isAdmin() || (
@@ -104,15 +104,15 @@ service cloud.firestore {
           && season().nextPick == resource.data.no + 1
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['playerId', 'name', 'pos', 'team', 'ovr', 'at'])
           && inRoster(request.resource.data.playerId)
-          && !exists(p('seasons/' + sid + '/taken/' + request.resource.data.playerId))
-          && existsAfter(p('seasons/' + sid + '/taken/' + request.resource.data.playerId))
-          && !existsAfter(p('seasons/' + sid + '/taken/' + resource.data.playerId))
+          && !exists(/databases/$(db)/documents/seasons/$(sid)/taken/$(request.resource.data.playerId))
+          && existsAfter(/databases/$(db)/documents/seasons/$(sid)/taken/$(request.resource.data.playerId))
+          && !existsAfter(/databases/$(db)/documents/seasons/$(sid)/taken/$(resource.data.playerId))
         );
       }
 
       // 뽑힌 선수 표시 (중복 지명 방지)
       match /taken/{pid} {
-        function pickAfter(n) { return getAfter(p('seasons/' + sid + '/picks/' + string(n))).data; }
+        function pickAfter(n) { return getAfter(/databases/$(db)/documents/seasons/$(sid)/picks/$(string(n))).data; }
         allow read: if true;
         allow create: if isAdmin() || (
           isMember()
