@@ -78,8 +78,9 @@ const S = {
   seasonSubs: [], keysSub: null, revealed: null,
   // 지명 요약 문서(seasons/{sid}/board/main): 있으면 picks 컬렉션 대신 이 문서 1개만 구독한다
   boardOn: false, picksSub: null, seasonDocSub: null, seasonsLoaded: false, rebuilding: null,
-  // MY BOARD(seasons/{sid}/wish/{내 memberId}): 본인 문서 1개만 구독. wishTimer 가 있으면 아직 저장 전인 내 수정이 있다
-  wish: [], wishSub: null, wishTimer: null, wishFlush: null,
+  // MY BOARD(seasons/{sid}/wish/{내 memberId}): 본인 문서 1개만 구독.
+  // wishBase·wishV = 서버(구독)로 받은 목록·버전, wishOps = 아직 저장 전인 내 수정(담기·빼기·자리 바꾸기). 화면 = wishBase 에 wishOps 를 다시 적용한 것
+  wish: [], wishSub: null, wishTimer: null, wishKey: null, wishBase: [], wishV: 0, wishOps: [], wishFirst: 0, wishBusy: false, wishTry: 0,
 };
 
 /* ───────── Firebase ───────── */
@@ -372,35 +373,55 @@ function viewWish() {
     }).join('') + '</div>';
 }
 
-/* MY BOARD 저장: 화면은 바로 바꾸고, 연달아 누르면 0.6초 모아서 문서 1개를 통째로 쓴다(시즌·사람이 바뀌어도 그때의 경로로 저장) */
+/* MY BOARD 저장: 화면은 바로 바꾸고, 수정은 '동작'(담기·빼기·자리 바꾸기)으로 모아 3초 동안 더 누르지 않으면(길어도 첫 수정 10초 뒤) 한 번에 저장.
+   저장할 때는 구독으로 받은 최신 목록에 내 동작을 다시 적용하고 버전(v)을 1 올린다. 규칙이 v = 서버 v + 1 만 받으므로
+   다른 기기가 먼저 저장했으면 거부되고, 그 기기 내용을 받은 뒤 내 동작을 다시 얹어 저장한다(서로 덮어쓰지 않음) */
+const WISH_DELAY = 3000, WISH_MAXWAIT = 10000;
 const wishRef = (sid, memberId) => doc(db, 'seasons', sid, 'wish', memberId);
-function setWish(ids) {
-  if (!wishOpen()) return;
-  if (ids.length > WISH_MAX) return toast(`MY BOARD에는 ${WISH_MAX}명까지 담을 수 있습니다`, true);
-  S.wish = ids;
-  const sid = S.sid, memberId = S.me.memberId;
-  clearTimeout(S.wishTimer);
-  S.wishFlush = () => {
-    S.wishTimer = null; S.wishFlush = null;
-    setDoc(wishRef(sid, memberId), { ids, at: serverTimestamp() }).catch((e) => {
-      console.error(e);
-      toast(`MY BOARD 저장 실패: ${e.code === 'permission-denied' ? '권한이 없거나 저장할 수 없는 상태입니다' : e.message}`, true);
-    });
-  };
-  S.wishTimer = setTimeout(() => S.wishFlush?.(), 600);
+function wishApply(base, ops) {
+  let ids = [...base];
+  for (const o of ops) {
+    if (o.t === 'add') { if (!ids.includes(o.id)) ids.push(o.id); }
+    else if (o.t === 'del') ids = ids.filter((x) => x !== o.id);
+    else if (o.t === 'swap') { const a = ids.indexOf(o.a), b = ids.indexOf(o.b); if (a >= 0 && b >= 0) [ids[a], ids[b]] = [ids[b], ids[a]]; }
+  }
+  return ids;
+}
+function schedWish(ms) { clearTimeout(S.wishTimer); S.wishTimer = setTimeout(flushWish, ms); }
+function wishOp(o) {
+  if (!wishOpen() || !S.wishKey) return;
+  if (wishApply(S.wish, [o]).length > WISH_MAX) return toast(`MY BOARD에는 ${WISH_MAX}명까지 담을 수 있습니다`, true);
+  if (!S.wishOps.length) S.wishFirst = Date.now();
+  S.wishOps.push(o);
+  S.wish = wishApply(S.wishBase, S.wishOps);
+  schedWish(Math.max(0, Math.min(WISH_DELAY, S.wishFirst + WISH_MAXWAIT - Date.now())));
   render();
 }
-function flushWish() { if (S.wishTimer) { clearTimeout(S.wishTimer); S.wishFlush?.(); } }
+function flushWish() {
+  clearTimeout(S.wishTimer); S.wishTimer = null;
+  if (!S.wishOps.length || !S.wishKey) return;
+  if (S.wishBusy) return schedWish(300); // 앞 저장이 끝난 뒤(버전이 정해진 뒤) 이어서
+  const ops = S.wishOps, key = S.wishKey, [sid, memberId] = key;
+  S.wishOps = [];
+  const ids = wishApply(S.wishBase, ops), v = S.wishV + 1;
+  S.wishBusy = true;
+  setDoc(wishRef(sid, memberId), { ids, v, at: serverTimestamp() }).then(() => { S.wishTry = 0; }).catch((e) => {
+    if (S.wishKey !== key) { if (e.code !== 'permission-denied') console.error(e); return; }
+    S.wishOps = [...ops, ...S.wishOps];
+    if (e.code === 'permission-denied' && ++S.wishTry <= 3) { schedWish(1000 * S.wishTry); return; } // 다른 기기가 먼저 저장 → 최신 목록을 받은 뒤 다시
+    console.error(e);
+    S.wishTry = 0; S.wishOps = [];
+    S.wish = wishApply(S.wishBase, S.wishOps); render();
+    toast(`MY BOARD 저장 실패: ${e.code === 'permission-denied' ? '권한이 없거나 저장할 수 없는 상태입니다' : e.message}`, true);
+  }).finally(() => { S.wishBusy = false; });
+}
 function moveWish(id, d) {
   // 화면에 보이는 순서(지명된 선수 제외) 기준으로 이웃과 자리를 바꾼다
   const roster = rosterView(), taken = takenMap();
   const vis = S.wish.filter((x) => roster[x] && !taken[x]);
   const j = vis.indexOf(id) + d;
   if (j < 0 || j >= vis.length || vis.indexOf(id) < 0) return;
-  const a = S.wish.indexOf(id), b = S.wish.indexOf(vis[j]);
-  const ids = [...S.wish];
-  [ids[a], ids[b]] = [ids[b], ids[a]];
-  setWish(ids);
+  wishOp({ t: 'swap', a: id, b: vis[j] });
 }
 
 /* 팀 */
@@ -867,10 +888,10 @@ document.addEventListener('click', async (e) => {
   if (d.pos) { S.pos = d.pos; $$('.chips button').forEach((b) => b.classList.toggle('on', b.dataset.pos === d.pos)); renderPlayerList(); return; }
   if ('showall' in d) { S.showAll = true; renderPlayerList(); return; }
   if (d.pick) return doPick(d.pick);
-  if (d.wish) { const id = d.wish; setWish(S.wish.includes(id) ? S.wish.filter((x) => x !== id) : [...S.wish, id]); return; }
+  if (d.wish) { const id = d.wish; wishOp({ t: S.wish.includes(id) ? 'del' : 'add', id }); return; }
   if (d.wishup) return moveWish(d.wishup, -1);
   if (d.wishdown) return moveWish(d.wishdown, 1);
-  if (d.wishdel) { setWish(S.wish.filter((x) => x !== d.wishdel)); return; }
+  if (d.wishdel) { wishOp({ t: 'del', id: d.wishdel }); return; }
   if (d.change) return doChange(S.editPick, d.change);
   if (d.changeteam != null && d.changeteam !== '') return doChangeTeam(+d.changeteam);
   if ('cancelEdit' in d) { S.editPick = null; renderPlayerList(); return; }
@@ -1055,13 +1076,23 @@ async function rebuildBoard(sid) {
   }
 }
 
-function stopWish() { flushWish(); if (S.wishSub) { S.wishSub(); S.wishSub = null; } S.wish = []; }
+function stopWish() {
+  flushWish(); // 저장 전 수정은 그 시즌 경로로 바로 저장
+  if (S.wishSub) { S.wishSub(); S.wishSub = null; }
+  clearTimeout(S.wishTimer); S.wishTimer = null;
+  Object.assign(S, { wish: [], wishKey: null, wishBase: [], wishV: 0, wishOps: [], wishTry: 0 });
+}
 /* MY BOARD: 개인 링크가 있으면 이 시즌의 내 문서 1개만 구독한다(다른 사람 문서는 읽지 않음, 규칙도 본인만 허용) */
 function subscribeWish(sid) {
   if (!S.me) return;
+  const key = [sid, S.me.memberId];
+  S.wishKey = key;
   S.wishSub = onSnapshot(wishRef(sid, S.me.memberId), (d) => {
-    if (S.sid !== sid || S.wishTimer) return; // 아직 저장 전인 내 수정이 있으면 화면 값을 유지
-    S.wish = d.exists() && Array.isArray(d.data().ids) ? d.data().ids : [];
+    if (S.wishKey !== key) return;
+    const x = d.exists() ? d.data() : {};
+    S.wishBase = Array.isArray(x.ids) ? x.ids : [];
+    S.wishV = Number.isInteger(x.v) ? x.v : 0;
+    S.wish = wishApply(S.wishBase, S.wishOps); // 저장 전인 내 수정은 최신 목록 위에 다시 얹는다
     render();
   }, (e) => console.warn('MY BOARD 구독 실패', e.code || e));
 }

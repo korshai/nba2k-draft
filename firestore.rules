@@ -186,7 +186,9 @@ service cloud.firestore {
         allow get: if isMember() && myId() == mid;
         allow list: if false;
         allow create, update: if isMember() && myId() == mid
-          && request.resource.data.keys().hasOnly(['ids', 'at'])
+          && request.resource.data.keys().hasOnly(['ids', 'v', 'at'])
+          // 버전: 서버 값 + 1 만 허용 → 다른 기기의 옛 목록이 새 목록을 덮어쓰지 못함(resource 는 추가 읽기 없음)
+          && request.resource.data.v == (resource == null ? 1 : resource.data.get('v', 0) + 1)
           && request.resource.data.ids is list
           && request.resource.data.ids.size() <= 300
           && request.resource.data.at == request.time
