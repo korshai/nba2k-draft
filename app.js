@@ -78,6 +78,8 @@ const S = {
   seasonSubs: [], keysSub: null, revealed: null,
   // 지명 요약 문서(seasons/{sid}/board/main): 있으면 picks 컬렉션 대신 이 문서 1개만 구독한다
   boardOn: false, picksSub: null, seasonDocSub: null, seasonsLoaded: false, rebuilding: null,
+  // MY BOARD(seasons/{sid}/wish/{내 memberId}): 본인 문서 1개만 구독. wishTimer 가 있으면 아직 저장 전인 내 수정이 있다
+  wish: [], wishSub: null, wishTimer: null, wishFlush: null,
 };
 
 /* ───────── Firebase ───────── */
@@ -125,6 +127,9 @@ function buildSlots(ord, rounds) {
   for (let r = 0; r < rounds; r++) out.push(...(r % 2 ? [...ord].reverse() : ord));
   return out;
 }
+/* MY BOARD: 추첨이 끝나 slots 가 생긴 뒤, 종료 전, 그 시즌 참가자 본인에게만 보인다(개인 링크가 없으면 안 보임) */
+const WISH_MAX = 300;
+const wishOpen = () => !!S.me && slots().length > 0 && S.season?.status !== 'ended' && order().includes(S.me.memberId);
 function teamPicks(id) {
   return Object.values(S.picks).filter((p) => p.memberId === id).sort((a, b) => a.no - b.no);
 }
@@ -171,6 +176,7 @@ function drawLottery(teams, balls) {
 function render() {
   renderTop();
   renderHero();
+  if (S.tab === 'wish' && !wishOpen()) S.tab = 'board';
   renderTabs();
   renderView();
 }
@@ -233,6 +239,7 @@ function renderHero() {
 
 function renderTabs() {
   const tabs = [['board', 'DRAFT BOARD'], ['players', 'PLAYERS'], ['teams', 'TEAMS'], ['lottery', 'LOTTERY']];
+  if (wishOpen()) tabs.splice(2, 0, ['wish', 'MY BOARD']);
   if (isAdmin()) tabs.push(['admin', 'ADMIN']);
   $('#tabs').innerHTML = tabs.map(([k, l]) => `<button data-tab="${k}" class="${S.tab === k ? 'on' : ''}">${l}</button>`).join('');
 }
@@ -240,7 +247,9 @@ function renderTabs() {
 function renderView() {
   const v = $('#view');
   if (S.tab === 'admin' && !isAdmin()) S.tab = 'board';
+  if (S.tab === 'wish' && !wishOpen()) S.tab = 'board';
   if (S.tab === 'board') v.innerHTML = viewBoard();
+  else if (S.tab === 'wish') v.innerHTML = viewWish();
   else if (S.tab === 'players') { if (!$('#plist')) v.innerHTML = viewPlayersShell(); renderPlayerList(); }
   else if (S.tab === 'teams') v.innerHTML = viewTeams();
   else if (S.tab === 'lottery') v.innerHTML = viewLottery();
@@ -320,6 +329,7 @@ function renderPlayerList() {
   if (!S.showAll) list = list.slice(0, 150);
   const canPickNow = onClock() != null && (myTurn() || isAdmin());
   const editing = S.editPick != null;
+  const wishOn = wishOpen();
   box.innerHTML = `<div class="count">${total}명${S.rosterAt && S.season?.status !== 'ended' ? ` · 오버롤 갱신 ${fmtTime(S.rosterAt)}` : S.season?.status === 'ended' ? ' · 종료 시점 오버롤' : ''}</div>` +
     list.map((p, i) => {
       const tk = taken[p.id];
@@ -331,9 +341,66 @@ function renderPlayerList() {
         <div class="rank">${i + 1}</div>
         <div class="ovr ${ovrClass(p.o)}">${p.o ?? '-'}</div>
         <div class="pinfo"><div class="pname">${esc(p.n)}${p.tw ? ' <i class="tw">2W</i>' : ''}</div><div class="pmeta"><span class="pos">${esc(p.pos)}</span> ${esc(TEAM_NAME[p.t] || p.t || '')}</div></div>
-        <div class="pact">${act}</div></div>`;
+        ${!tk && wishOn ? wishBtn(p.id) : ''}<div class="pact">${act}</div></div>`;
     }).join('') +
     (total > list.length ? `<button class="btn ghost wide" data-showall>${total - list.length}명 더 보기</button>` : '');
+}
+
+/* MY BOARD: 내가 지명하고 싶은 선수 순서. 이미 지명된 선수는 화면에서만 걸러진다(문서는 그대로) */
+const wishBtn = (id) => (S.wish.includes(id)
+  ? `<div class="pwish"><button class="btn small wished" data-wish="${esc(id)}" title="MY BOARD에서 빼기">담김</button></div>`
+  : `<div class="pwish"><button class="btn small ghost" data-wish="${esc(id)}" title="MY BOARD에 담기">담기</button></div>`);
+function viewWish() {
+  const roster = rosterView();
+  const taken = takenMap();
+  const list = S.wish.filter((id) => roster[id] && !taken[id]);
+  // 지명 버튼은 PLAYERS 탭과 같은 조건(내 차례 또는 관리자 대리 지명, 드래프트 진행 중)
+  const canPickNow = onClock() != null && (myTurn() || isAdmin()) && S.season?.status === 'drafting';
+  const hidden = S.wish.length - list.length;
+  const head = `<div class="banner">MY BOARD · 나만 보는 지명 후보 목록입니다. PLAYERS 탭에서 <b>담기</b>로 추가하고, 위·아래로 순서를 정하세요.</div>
+    ${myTurn() ? `<div class="banner gold">지금 ${esc(nameOf(S.me.memberId))} 차례입니다 · 아래에서 바로 지명할 수 있습니다${isR1(onClock()) ? ' · 1라운드는 NBA 소속팀도 함께 고릅니다' : ''}</div>` : ''}`;
+  if (!list.length) return head + `<div class="empty">${S.wish.length ? '담은 선수가 모두 지명됐습니다.' : '아직 담은 선수가 없습니다.'}</div>`;
+  return head + `<div class="count">${list.length}명${hidden ? ` · 지명됐거나 명단에 없는 ${hidden}명은 숨김` : ''}</div><div class="plist">` +
+    list.map((id, i) => {
+      const p = roster[id];
+      return `<div class="prow">
+        <div class="rank">${i + 1}</div>
+        <div class="ovr ${ovrClass(p.o)}">${p.o ?? '-'}</div>
+        <div class="pinfo"><div class="pname">${esc(p.n)}${p.tw ? ' <i class="tw">2W</i>' : ''}</div><div class="pmeta"><span class="pos">${esc(p.pos)}</span> ${esc(TEAM_NAME[p.t] || p.t || '')}</div></div>
+        <div class="wmove"><button class="btn small ghost" data-wishup="${esc(id)}" ${i === 0 ? 'disabled' : ''} title="위로">▲</button><button class="btn small ghost" data-wishdown="${esc(id)}" ${i === list.length - 1 ? 'disabled' : ''} title="아래로">▼</button><button class="btn small ghost" data-wishdel="${esc(id)}" title="빼기">빼기</button></div>
+        <div class="pact">${canPickNow ? `<button class="btn small gold" data-pick="${esc(id)}">${myTurn() ? '지명' : '대리 지명'}</button>` : ''}</div></div>`;
+    }).join('') + '</div>';
+}
+
+/* MY BOARD 저장: 화면은 바로 바꾸고, 연달아 누르면 0.6초 모아서 문서 1개를 통째로 쓴다(시즌·사람이 바뀌어도 그때의 경로로 저장) */
+const wishRef = (sid, memberId) => doc(db, 'seasons', sid, 'wish', memberId);
+function setWish(ids) {
+  if (!wishOpen()) return;
+  if (ids.length > WISH_MAX) return toast(`MY BOARD에는 ${WISH_MAX}명까지 담을 수 있습니다`, true);
+  S.wish = ids;
+  const sid = S.sid, memberId = S.me.memberId;
+  clearTimeout(S.wishTimer);
+  S.wishFlush = () => {
+    S.wishTimer = null; S.wishFlush = null;
+    setDoc(wishRef(sid, memberId), { ids, at: serverTimestamp() }).catch((e) => {
+      console.error(e);
+      toast(`MY BOARD 저장 실패: ${e.code === 'permission-denied' ? '권한이 없거나 저장할 수 없는 상태입니다' : e.message}`, true);
+    });
+  };
+  S.wishTimer = setTimeout(() => S.wishFlush?.(), 600);
+  render();
+}
+function flushWish() { if (S.wishTimer) { clearTimeout(S.wishTimer); S.wishFlush?.(); } }
+function moveWish(id, d) {
+  // 화면에 보이는 순서(지명된 선수 제외) 기준으로 이웃과 자리를 바꾼다
+  const roster = rosterView(), taken = takenMap();
+  const vis = S.wish.filter((x) => roster[x] && !taken[x]);
+  const j = vis.indexOf(id) + d;
+  if (j < 0 || j >= vis.length || vis.indexOf(id) < 0) return;
+  const a = S.wish.indexOf(id), b = S.wish.indexOf(vis[j]);
+  const ids = [...S.wish];
+  [ids[a], ids[b]] = [ids[b], ids[a]];
+  setWish(ids);
 }
 
 /* 팀 */
@@ -750,6 +817,7 @@ async function deleteSeason() {
     const b = writeBatch(db);
     snaps.docs.forEach((d) => b.delete(d.ref));
     b.delete(boardRef(sid));
+    Object.keys(S.people).forEach((id) => b.delete(wishRef(sid, id))); // MY BOARD(읽지 않고 경로로만 삭제, 없는 문서는 그냥 넘어감)
     if (wasCurrent) b.set(doc(db, 'meta', 'app'), { currentSeason: rest[0]?.id || null }, { merge: true });
     b.delete(doc(db, 'seasons', sid));
     await b.commit();
@@ -799,6 +867,10 @@ document.addEventListener('click', async (e) => {
   if (d.pos) { S.pos = d.pos; $$('.chips button').forEach((b) => b.classList.toggle('on', b.dataset.pos === d.pos)); renderPlayerList(); return; }
   if ('showall' in d) { S.showAll = true; renderPlayerList(); return; }
   if (d.pick) return doPick(d.pick);
+  if (d.wish) { const id = d.wish; setWish(S.wish.includes(id) ? S.wish.filter((x) => x !== id) : [...S.wish, id]); return; }
+  if (d.wishup) return moveWish(d.wishup, -1);
+  if (d.wishdown) return moveWish(d.wishdown, 1);
+  if (d.wishdel) { setWish(S.wish.filter((x) => x !== d.wishdel)); return; }
   if (d.change) return doChange(S.editPick, d.change);
   if (d.changeteam != null && d.changeteam !== '') return doChangeTeam(+d.changeteam);
   if ('cancelEdit' in d) { S.editPick = null; renderPlayerList(); return; }
@@ -936,6 +1008,9 @@ document.addEventListener('click', async (e) => {
   }
 });
 
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushWish(); });
+window.addEventListener('pagehide', flushWish);
+
 /* ───────── 구독 ───────── */
 function stopLegacyPicks() { if (S.picksSub) { S.picksSub(); S.picksSub = null; } }
 function stopSeasonDoc() { if (S.seasonDocSub) { S.seasonDocSub(); S.seasonDocSub = null; } }
@@ -980,14 +1055,27 @@ async function rebuildBoard(sid) {
   }
 }
 
+function stopWish() { flushWish(); if (S.wishSub) { S.wishSub(); S.wishSub = null; } S.wish = []; }
+/* MY BOARD: 개인 링크가 있으면 이 시즌의 내 문서 1개만 구독한다(다른 사람 문서는 읽지 않음, 규칙도 본인만 허용) */
+function subscribeWish(sid) {
+  if (!S.me) return;
+  S.wishSub = onSnapshot(wishRef(sid, S.me.memberId), (d) => {
+    if (S.sid !== sid || S.wishTimer) return; // 아직 저장 전인 내 수정이 있으면 화면 값을 유지
+    S.wish = d.exists() && Array.isArray(d.data().ids) ? d.data().ids : [];
+    render();
+  }, (e) => console.warn('MY BOARD 구독 실패', e.code || e));
+}
+
 function setSeason(sid) {
   S.seasonSubs.forEach((u) => u());
   S.seasonSubs = [];
   stopLegacyPicks();
   stopSeasonDoc();
+  stopWish();
   S.sid = sid; S.season = null; S.picks = {}; S.snap = null; S.editPick = null; S.admSeasonFor = null; S.boardOn = false;
   if (!sid) { render(); return; }
   syncSeason();
+  subscribeWish(sid);
   S.seasonSubs.push(onSnapshot(boardRef(sid), (d) => {
     if (d.exists()) {
       stopLegacyPicks();

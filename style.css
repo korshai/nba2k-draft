@@ -185,6 +185,10 @@ input:focus, select:focus, textarea:focus { border-color: var(--gold) !important
 .pmeta { font-size: 12px; color: var(--muted); margin-top: 3px; }
 .pact { flex-shrink: 0; }
 .by { font-size: 12px; color: var(--muted); }
+.pwish { flex-shrink: 0; }
+.btn.wished { background: rgba(201, 169, 97, .14); border-color: var(--gold); color: var(--gold2); }
+.wmove { display: flex; gap: 4px; flex-shrink: 0; }
+.wmove .btn[disabled] { opacity: .35; cursor: default; }
 
 /* 팀 */
 .teams { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; }

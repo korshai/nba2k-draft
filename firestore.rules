@@ -180,6 +180,22 @@ service cloud.firestore {
         );
       }
 
+      // MY BOARD(개인 드래프트 보드): 본인만 읽고 쓴다. 관리자도 남의 보드는 못 읽고, 시즌 삭제 때 지우기만 한다.
+      // 지명·picks·taken·nba·board 와는 무관(화면이 지명된 선수를 걸러서 보여 줄 뿐)
+      match /wish/{mid} {
+        allow get: if isMember() && myId() == mid;
+        allow list: if false;
+        allow create, update: if isMember() && myId() == mid
+          && request.resource.data.keys().hasOnly(['ids', 'at'])
+          && request.resource.data.ids is list
+          && request.resource.data.ids.size() <= 300
+          && request.resource.data.at == request.time
+          && season().status in ['ready', 'drafting']
+          && season().get('slots', []).size() > 0
+          && mid in season().get('order', []);
+        allow delete: if isAdmin() || (isMember() && myId() == mid);
+      }
+
       // 뽑힌 선수 표시 (중복 지명 방지)
       match /taken/{pid} {
         allow read: if true;
